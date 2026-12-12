@@ -15,15 +15,22 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from . import domain
+from .mcp_server import mcp
 from .store import ensure_ready, okr, proposals, versions
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+
+# MCP streamable-http 子应用（容器部署用；宿主机 stdio 入口仍是 python -m app.mcp_server）。
+# mount("/") + 子应用路径 /mcp：精确命中 /mcp、无重定向；挂在路由表最后，不挡 /api/*。
+# Starlette 不自动跑被挂载子应用的 lifespan，须在外层 lifespan 显式接力，session manager 才能起来。
+_MCP_APP = mcp.http_app(path="/mcp")
 
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     ensure_ready()
-    yield
+    async with _MCP_APP.lifespan(app):
+        yield
 
 
 app = FastAPI(title="compass · OKR 看板", lifespan=_lifespan)
@@ -96,3 +103,8 @@ def activate_version(version_id: int) -> Any:
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html")
+
+
+# ---------- MCP streamable-http（容器部署用） ----------
+# 必须挂在路由表最后：Starlette 按注册顺序匹配，mount("/") 在前会吞掉 /api/*。
+app.mount("/", _MCP_APP)
